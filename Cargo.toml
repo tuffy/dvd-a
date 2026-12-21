@@ -1,0 +1,11 @@
+[package]
+name = "dvd-a"
+description = "Library for reading DVD-Audio discs"
+keywords = ["dvd-a", "dvd-audio"]
+version = "0.1.0"
+authors = ["Brian Langenberger <bjl@usa.net>"]
+license = "MIT/Apache-2.0"
+edition = "2024"
+
+[dependencies]
+bitstream-io = "4.10"
