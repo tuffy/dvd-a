@@ -66,7 +66,7 @@ impl Dvda {
     }
 
     /// Returns total number of titlesets in disc
-    pub fn len(&self) -> u8 {
+    pub fn titlesets(&self) -> u8 {
         self.titleset_count
     }
 
@@ -80,7 +80,6 @@ impl Dvda {
                     case_insensitive_find(&self.audio_ts, &format!("ATS_{titleset:02}_0.IFO"))?
                         .ok_or(Error::InvalidTitleset(titleset))?,
                 )?,
-                titleset,
             )?,
             audio_ts: self.audio_ts.clone(),
             titleset,
@@ -88,7 +87,7 @@ impl Dvda {
     }
 }
 
-fn parse_ats_xx_0_ifo(file: std::fs::File, titleset: u8) -> Result<Vec<Title>, Error> {
+fn parse_ats_xx_0_ifo(file: std::fs::File) -> Result<Vec<Title>, Error> {
     use bitstream_io::{BigEndian, BitReader};
     use std::io::SeekFrom;
 
@@ -124,10 +123,10 @@ fn parse_ats_xx_0_ifo(file: std::fs::File, titleset: u8) -> Result<Vec<Title>, E
         .map(|_| r.parse())
         .collect::<Result<Vec<Offset>, _>>()?;
 
-    Ok(offsets
+    offsets
         .into_iter()
         .map(|o| Title::parse(&mut r, o.title_table_offset.into()))
-        .collect::<Result<_, _>>()?)
+        .collect::<Result<_, _>>()
 }
 
 /// A DVD-Audio title set
