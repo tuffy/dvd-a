@@ -11,8 +11,9 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
-use bitstream_io::{BitRead, FromBitStream};
+use bitstream_io::{BitRead, FromBitStream, FromBitStreamUsing};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const SECTOR_SIZE: u64 = 2048;
 
@@ -75,12 +76,10 @@ impl Dvda {
         use std::fs::File;
 
         Ok(Titleset {
-            titles: parse_ats_xx_0_ifo(
-                File::open(
-                    case_insensitive_find(&self.audio_ts, &format!("ATS_{titleset:02}_0.IFO"))?
-                        .ok_or(Error::InvalidTitleset(titleset))?,
-                )?,
-            )?,
+            titles: parse_ats_xx_0_ifo(File::open(
+                case_insensitive_find(&self.audio_ts, &format!("ATS_{titleset:02}_0.IFO"))?
+                    .ok_or(Error::InvalidTitleset(titleset))?,
+            )?)?,
             audio_ts: self.audio_ts.clone(),
             titleset,
         })
@@ -88,20 +87,26 @@ impl Dvda {
 }
 
 fn parse_ats_xx_0_ifo(file: std::fs::File) -> Result<Vec<Title>, Error> {
-    use bitstream_io::{BigEndian, BitReader};
+    use bitstream_io::{BigEndian, BitReader, FromBitStreamUsing};
     use std::io::SeekFrom;
 
     struct Offset {
+        title_number: u16,
         title_table_offset: u32,
     }
 
-    impl FromBitStream for Offset {
+    impl FromBitStreamUsing for Offset {
+        type Context = u16;
         type Error = std::io::Error;
 
-        fn from_reader<R: BitRead + ?Sized>(r: &mut R) -> Result<Self, Self::Error> {
+        fn from_reader<R: BitRead + ?Sized>(
+            r: &mut R,
+            title_number: u16,
+        ) -> Result<Self, Self::Error> {
             r.skip(8)?; // title number
             r.skip(24)?;
             Ok(Self {
+                title_number,
                 title_table_offset: r.read::<32, _>()?,
             })
         }
@@ -119,13 +124,13 @@ fn parse_ats_xx_0_ifo(file: std::fs::File) -> Result<Vec<Title>, Error> {
     r.skip(16)?;
     r.skip(32)?;
 
-    let offsets = (0..title_count)
-        .map(|_| r.parse())
+    let offsets = (1..=title_count)
+        .map(|n| r.parse_using(n))
         .collect::<Result<Vec<Offset>, _>>()?;
 
     offsets
         .into_iter()
-        .map(|o| Title::parse(&mut r, o.title_table_offset.into()))
+        .map(|o| Title::parse(&mut r, o.title_table_offset.into(), o.title_number))
         .collect::<Result<_, _>>()
 }
 
@@ -139,18 +144,66 @@ pub struct Titleset {
     titles: Vec<Title>,
 }
 
+impl Titleset {
+    /// A slice of all titles in this title set
+    pub fn titles(&self) -> &[Title] {
+        &self.titles
+    }
+}
+
 /// A DVD-Audio title
 #[derive(Debug)]
-struct Title {
+pub struct Title {
+    number: u16,
     tracks: Vec<Track>,
     indexes: Vec<Index>,
     pts_length: u32,
 }
 
 impl Title {
+    /// Returns title's number, starting from 1
+    pub fn number(&self) -> u16 {
+        self.number
+    }
+
+    /// Returns the number of tracks in the title
+    pub fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
+    /// Returns total length of title in PTS ticks
+    ///
+    /// There are 90000 PTS ticks per second
+    pub fn pts_length(&self) -> u32 {
+        self.pts_length
+    }
+
+    /// Returns total duration of title
+    pub fn duration(&self) -> Duration {
+        pts_ticks_to_duration(self.pts_length)
+    }
+
+    /// Given track number, returns track if present
+    pub fn get_track(&self, track: usize) -> Option<&Track> {
+        self.tracks.get(track)
+    }
+
+    /// A slice of all tracks in this title
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    /// A slice of all indexes in this title
+    pub fn indexes(&self) -> &[Index] {
+        &self.indexes
+    }
+}
+
+impl Title {
     fn parse(
         r: &mut bitstream_io::BitReader<std::fs::File, bitstream_io::BigEndian>,
         table_offset: u64,
+        title_number: u16,
     ) -> Result<Self, Error> {
         use std::io::SeekFrom;
 
@@ -163,8 +216,8 @@ impl Title {
         let sector_pointers_offset = r.read::<16, u64>()?;
         r.skip(16)?;
 
-        let tracks = (0..track_count)
-            .map(|_| r.parse())
+        let tracks = (1..=track_count)
+            .map(|track_num| r.parse_using(track_num))
             .collect::<Result<_, _>>()?;
 
         r.seek_bits(SeekFrom::Start(
@@ -176,6 +229,7 @@ impl Title {
             .collect::<Result<_, _>>()?;
 
         Ok(Self {
+            number: title_number,
             tracks,
             pts_length,
             indexes,
@@ -183,17 +237,57 @@ impl Title {
     }
 }
 
+/// An individual track within a title
 #[derive(Debug)]
-struct Track {
+pub struct Track {
+    number: u8,
     index_number: u8,
+
     pts_index: u32,
     pts_length: u32,
 }
 
-impl FromBitStream for Track {
+impl Track {
+    /// The track's number, starting from 1
+    pub fn number(&self) -> u8 {
+        self.number
+    }
+
+    /// The track's index number, starting from 1
+    pub fn index_number(&self) -> u8 {
+        self.index_number
+    }
+
+    /// Returns total length of track in PTS ticks
+    ///
+    /// There are 90000 PTS ticks per second
+    pub fn pts_length(&self) -> u32 {
+        self.pts_length
+    }
+
+    /// Returns index of track in PTS ticks
+    ///
+    /// There are 90000 PTS ticks per second
+    pub fn pts_index(&self) -> u32 {
+        self.pts_index
+    }
+
+    /// Returns total duration of track
+    pub fn duration(&self) -> Duration {
+        pts_ticks_to_duration(self.pts_length)
+    }
+
+    /// Returns index of track
+    pub fn index(&self) -> Duration {
+        pts_ticks_to_duration(self.pts_index)
+    }
+}
+
+impl FromBitStreamUsing for Track {
+    type Context = u8;
     type Error = std::io::Error;
 
-    fn from_reader<R: BitRead + ?Sized>(r: &mut R) -> Result<Self, Self::Error> {
+    fn from_reader<R: BitRead + ?Sized>(r: &mut R, track_number: u8) -> Result<Self, Self::Error> {
         r.skip(32)?;
         let index_number = r.read::<8, _>()?;
         r.skip(8)?;
@@ -202,6 +296,7 @@ impl FromBitStream for Track {
         r.skip(48)?;
 
         Ok(Self {
+            number: track_number,
             index_number,
             pts_index,
             pts_length,
@@ -209,10 +304,23 @@ impl FromBitStream for Track {
     }
 }
 
+/// A track's index points, indicating its sector range
 #[derive(Debug)]
-struct Index {
+pub struct Index {
     first_sector: u32,
     last_sector: u32,
+}
+
+impl Index {
+    /// The index's first sector
+    pub fn first_sector(&self) -> u32 {
+        self.first_sector
+    }
+
+    /// The index's last sector
+    pub fn last_sector(&self) -> u32 {
+        self.last_sector
+    }
 }
 
 impl FromBitStream for Index {
@@ -272,4 +380,10 @@ fn case_insensitive_find(dir: &Path, filename: &str) -> std::io::Result<Option<P
         }
     }
     Ok(None)
+}
+
+fn pts_ticks_to_duration(pts_ticks: u32) -> Duration {
+    const TICKS_PER_SECOND: f64 = 90_000.0;
+
+    Duration::from_secs_f64(f64::from(pts_ticks) / TICKS_PER_SECOND)
 }
