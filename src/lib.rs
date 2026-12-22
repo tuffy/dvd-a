@@ -448,8 +448,13 @@ impl From<std::io::Error> for Error {
 }
 
 fn pts_ticks_to_duration(pts_ticks: u32) -> Duration {
-    // TODO - re-implement this without floating point math
-    const TICKS_PER_SECOND: f64 = 90_000.0;
+    const TICKS_PER_SECOND: u32 = 90_000;
+    const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
-    Duration::from_secs_f64(f64::from(pts_ticks) / TICKS_PER_SECOND)
+    Duration::new(
+        (pts_ticks / TICKS_PER_SECOND).into(),
+        (u64::from(pts_ticks % TICKS_PER_SECOND) * NANOS_PER_SECOND / u64::from(TICKS_PER_SECOND))
+            .try_into()
+            .unwrap(),
+    )
 }
