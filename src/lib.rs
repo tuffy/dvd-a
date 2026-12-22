@@ -64,7 +64,7 @@ impl Dvda {
             BigEndian,
         );
 
-        if r.read::<8, [u8; 12]>()? != [68, 86, 68, 65, 85, 68, 73, 79, 45, 65, 77, 71] {
+        if r.read_to::<[u8; 12]>()? != [68, 86, 68, 65, 85, 68, 73, 79, 45, 65, 77, 71] {
             return Err(Error::InvalidAudioTsIdentifier);
         }
 
@@ -144,7 +144,7 @@ fn parse_ats_xx_0_ifo(file: std::fs::File) -> Result<Vec<TitlesetTitle>, Error> 
 
     let mut r = BitReader::endian(file, BigEndian);
 
-    if r.read::<8, [u8; 12]>()? != [68, 86, 68, 65, 85, 68, 73, 79, 45, 65, 84, 83] {
+    if r.read_to::<[u8; 12]>()? != [68, 86, 68, 65, 85, 68, 73, 79, 45, 65, 84, 83] {
         return Err(Error::InvalidAtsIdentifier);
     }
 
